@@ -1,4 +1,4 @@
-const Context = @import("context.zig").Context;
+﻿const Context = @import("context.zig").Context;
 const std = @import("std");
 const testing = @import("instruction_testing.zig");
 
@@ -139,9 +139,6 @@ pub fn swap32(ctx: *Context) !void {
     std.mem.writeInt(u32, result[4..8], a, .big);
     try stack.replace(8, &result);
 }
-
-// Existing standalone name for the byte literal.
-pub const lit8 = lit;
 
 test "lit" {
     var fixture = testing.Fixture{ .pc = 0xffffffff };

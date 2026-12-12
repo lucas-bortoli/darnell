@@ -2,6 +2,19 @@ const std = @import("std");
 
 const opcode = @import("opcode.zig");
 const stack = @import("stack.zig");
+const Context = @import("context.zig").Context;
+
+const instructionsControlFlow = @import("instructions_control_flow.zig");
+const instructionsDataStack = @import("instructions_data_stack.zig");
+const instructionsDataStackShuffling = @import("instructions_data_stack_shuffling.zig");
+const instructionsReturnStack = @import("instructions_return_stack.zig");
+const instructionsMemory = @import("instructions_memory.zig");
+const instructionsComparison = @import("instructions_comparison.zig");
+const instructionsArithmetic = @import("instructions_arithmetic.zig");
+const instructionsBitwise = @import("instructions_bitwise.zig");
+const instructionsShifts = @import("instructions_shifts.zig");
+const instructionsFloat = @import("instructions_float.zig");
+const instructionsConversion = @import("instructions_conversion.zig");
 
 const Address = u32;
 
@@ -12,128 +25,198 @@ pub const CPU = struct {
     return_stack: stack.Stack = stack.Stack{},
 
     read_handler: *const fn (Address) u8,
-
-    fn memPeek8(cpu: *const CPU, address: Address) u8 {
-        return cpu.read_handler(address);
-    }
-
-    fn memPeek16(cpu: *const CPU, address: Address) u16 {
-        const a = @as(u16, cpu.memPeek8(address));
-        const b = @as(u16, cpu.memPeek8(address + 1));
-        return (a << 8) | b;
-    }
-
-    fn memPeek32(cpu: *const CPU, address: Address) u32 {
-        const a = @as(u32, cpu.memPeek8(address));
-        const b = @as(u32, cpu.memPeek8(address + 1));
-        const c = @as(u32, cpu.memPeek8(address + 2));
-        const d = @as(u32, cpu.memPeek8(address + 3));
-        return (a << 24) | (b << 16) | (c << 8) | d;
-    }
-
-    /// lit8     a0 a1
-    fn instructionLit8(cpu: *CPU) !void {
-        try cpu.data_stack.push(u8, cpu.memPeek8(cpu.pc));
-        cpu.pc += 1;
-    }
-
-    /// lit16    a0 a1
-    fn instructionLit16(cpu: *CPU) !void {
-        try cpu.data_stack.push(u8, cpu.memPeek8(cpu.pc));
-        try cpu.data_stack.push(u8, cpu.memPeek8(cpu.pc + 1));
-        cpu.pc += 2;
-    }
-
-    /// lit32    a0 a1 a2 a3
-    fn instructionLit32(cpu: *CPU) !void {
-        try cpu.data_stack.push(u8, cpu.memPeek8(cpu.pc));
-        try cpu.data_stack.push(u8, cpu.memPeek8(cpu.pc + 1));
-        try cpu.data_stack.push(u8, cpu.memPeek8(cpu.pc + 2));
-        try cpu.data_stack.push(u8, cpu.memPeek8(cpu.pc + 3));
-        cpu.pc += 4;
-    }
+    write_handler: ?*const fn (Address, u8) void = null,
+    halted: bool = false,
+    trap_code: ?u8 = null,
+    trap_error: ?*const fn (u8) anyerror = null,
 
     pub fn tick(cpu: *CPU) !void {
         // fetch instruction and decode it according to Joy documentation
-        const instruction: opcode.Opcode = @fromBackingInt(@intCast(cpu.memPeek8(cpu.pc)));
+        const instruction: opcode.Opcode = @fromBackingInt(@intCast(cpu.read_handler(cpu.pc)));
         cpu.pc += 1;
 
-        switch (instruction) {
-            .lit8 => try cpu.instructionLit8(),
-            .lit16 => try cpu.instructionLit16(),
-            .lit32 => try cpu.instructionLit32(),
-            else => return error.InvalidInstruction,
-        }
-    }
-};
-
-test "basic memory reads" {
-    const handlers = struct {
-        fn read(address: Address) u8 {
-            return if (address % 2 == 0) 0xaa else 0xbb;
-        }
-    };
-
-    const cpu = CPU{
-        .read_handler = handlers.read,
-    };
-
-    // endianess test
-    try std.testing.expect(cpu.memPeek8(0x000000) == 0xaa);
-    try std.testing.expect(cpu.memPeek16(0x000000) == 0xaabb);
-    try std.testing.expect(cpu.memPeek32(0x000000) == 0xaabbaabb);
-
-    try std.testing.expectEqual(@as(u8, 0xbb), cpu.memPeek8(1));
-    try std.testing.expectEqual(@as(u16, 0xbbaa), cpu.memPeek16(1));
-    try std.testing.expectEqual(@as(u32, 0xbbaabbaa), cpu.memPeek32(1));
-}
-
-test "literal instructions" {
-    const handlers = struct {
-        const memory = [_]u8{
-            @backingInt(Opcode.lit8),  0xaa,
-            @backingInt(Opcode.lit16), 0xbb,
-            0xcc,                      @backingInt(Opcode.lit32),
-            0x11,                      0x22,
-            0x33,                      0x44,
+        var context = Context{
+            .pc = &cpu.pc,
+            .data_stack = &cpu.data_stack,
+            .return_stack = &cpu.return_stack,
+            .read_byte = cpu.read_handler,
+            .write_byte = cpu.write_handler,
+            .halted = cpu.halted,
+            .trap_code = cpu.trap_code,
+            .trap_error = cpu.trap_error,
         };
 
-        fn read(address: Address) u8 {
-            return memory[address];
+        switch (instruction) {
+            .halt => try instructionsControlFlow.halt(&context),
+            .nop => try instructionsControlFlow.nop(&context),
+            .trap => try instructionsControlFlow.trap(&context),
+            .jmp => try instructionsControlFlow.jmp(&context),
+            .jt => try instructionsControlFlow.jt(&context),
+            .jf => try instructionsControlFlow.jf(&context),
+            .call => try instructionsControlFlow.call(&context),
+            .ret => try instructionsControlFlow.ret(&context),
+            .lit => try instructionsDataStack.lit(&context),
+            .lit16 => try instructionsDataStack.lit16(&context),
+            .lit32 => try instructionsDataStack.lit32(&context),
+            .dup => try instructionsDataStack.dup(&context),
+            .dup16 => try instructionsDataStack.dup16(&context),
+            .dup32 => try instructionsDataStack.dup32(&context),
+            .drop => try instructionsDataStack.drop(&context),
+            .drop16 => try instructionsDataStack.drop16(&context),
+            .drop32 => try instructionsDataStack.drop32(&context),
+            .swap => try instructionsDataStack.swap(&context),
+            .swap16 => try instructionsDataStack.swap16(&context),
+            .swap32 => try instructionsDataStack.swap32(&context),
+            .over => try instructionsDataStackShuffling.over(&context),
+            .over16 => try instructionsDataStackShuffling.over16(&context),
+            .over32 => try instructionsDataStackShuffling.over32(&context),
+            .rot => try instructionsDataStackShuffling.rot(&context),
+            .rot16 => try instructionsDataStackShuffling.rot16(&context),
+            .rot32 => try instructionsDataStackShuffling.rot32(&context),
+            .nip => try instructionsDataStackShuffling.nip(&context),
+            .nip16 => try instructionsDataStackShuffling.nip16(&context),
+            .nip32 => try instructionsDataStackShuffling.nip32(&context),
+            .pick => try instructionsDataStackShuffling.pick(&context),
+            .pick16 => try instructionsDataStackShuffling.pick16(&context),
+            .pick32 => try instructionsDataStackShuffling.pick32(&context),
+            .toR => try instructionsReturnStack.toR(&context),
+            .toR16 => try instructionsReturnStack.toR16(&context),
+            .toR32 => try instructionsReturnStack.toR32(&context),
+            .fromR => try instructionsReturnStack.fromR(&context),
+            .fromR16 => try instructionsReturnStack.fromR16(&context),
+            .fromR32 => try instructionsReturnStack.fromR32(&context),
+            .peekR => try instructionsReturnStack.peekR(&context),
+            .peekR16 => try instructionsReturnStack.peekR16(&context),
+            .peekR32 => try instructionsReturnStack.peekR32(&context),
+            .store => try instructionsMemory.store(&context),
+            .store16 => try instructionsMemory.store16(&context),
+            .store32 => try instructionsMemory.store32(&context),
+            .load => try instructionsMemory.load(&context),
+            .load16 => try instructionsMemory.load16(&context),
+            .load32 => try instructionsMemory.load32(&context),
+            .eq => try instructionsComparison.eq(&context),
+            .eq16 => try instructionsComparison.eq16(&context),
+            .eq32 => try instructionsComparison.eq32(&context),
+            .ne => try instructionsComparison.ne(&context),
+            .ne16 => try instructionsComparison.ne16(&context),
+            .ne32 => try instructionsComparison.ne32(&context),
+            .ltU => try instructionsComparison.ltU(&context),
+            .ltU16 => try instructionsComparison.ltU16(&context),
+            .ltU32 => try instructionsComparison.ltU32(&context),
+            .ltS => try instructionsComparison.ltS(&context),
+            .ltS16 => try instructionsComparison.ltS16(&context),
+            .ltS32 => try instructionsComparison.ltS32(&context),
+            .leU => try instructionsComparison.leU(&context),
+            .leU16 => try instructionsComparison.leU16(&context),
+            .leU32 => try instructionsComparison.leU32(&context),
+            .leS => try instructionsComparison.leS(&context),
+            .leS16 => try instructionsComparison.leS16(&context),
+            .leS32 => try instructionsComparison.leS32(&context),
+            .gtU => try instructionsComparison.gtU(&context),
+            .gtU16 => try instructionsComparison.gtU16(&context),
+            .gtU32 => try instructionsComparison.gtU32(&context),
+            .gtS => try instructionsComparison.gtS(&context),
+            .gtS16 => try instructionsComparison.gtS16(&context),
+            .gtS32 => try instructionsComparison.gtS32(&context),
+            .geU => try instructionsComparison.geU(&context),
+            .geU16 => try instructionsComparison.geU16(&context),
+            .geU32 => try instructionsComparison.geU32(&context),
+            .geS => try instructionsComparison.geS(&context),
+            .geS16 => try instructionsComparison.geS16(&context),
+            .geS32 => try instructionsComparison.geS32(&context),
+            .add => try instructionsArithmetic.add(&context),
+            .add16 => try instructionsArithmetic.add16(&context),
+            .add32 => try instructionsArithmetic.add32(&context),
+            .adc => try instructionsArithmetic.adc(&context),
+            .adc16 => try instructionsArithmetic.adc16(&context),
+            .adc32 => try instructionsArithmetic.adc32(&context),
+            .sub => try instructionsArithmetic.sub(&context),
+            .sub16 => try instructionsArithmetic.sub16(&context),
+            .sub32 => try instructionsArithmetic.sub32(&context),
+            .sbb => try instructionsArithmetic.sbb(&context),
+            .sbb16 => try instructionsArithmetic.sbb16(&context),
+            .sbb32 => try instructionsArithmetic.sbb32(&context),
+            .mul => try instructionsArithmetic.mul(&context),
+            .mul16 => try instructionsArithmetic.mul16(&context),
+            .mul32 => try instructionsArithmetic.mul32(&context),
+            .mulWU => try instructionsArithmetic.mulWU(&context),
+            .mulWU16 => try instructionsArithmetic.mulWU16(&context),
+            .mulWU32 => try instructionsArithmetic.mulWU32(&context),
+            .mulWS => try instructionsArithmetic.mulWS(&context),
+            .mulWS16 => try instructionsArithmetic.mulWS16(&context),
+            .mulWS32 => try instructionsArithmetic.mulWS32(&context),
+            .div => try instructionsArithmetic.div(&context),
+            .div16 => try instructionsArithmetic.div16(&context),
+            .div32 => try instructionsArithmetic.div32(&context),
+            .divS => try instructionsArithmetic.divS(&context),
+            .divS16 => try instructionsArithmetic.divS16(&context),
+            .mod => try instructionsArithmetic.mod(&context),
+            .mod16 => try instructionsArithmetic.mod16(&context),
+            .mod32 => try instructionsArithmetic.mod32(&context),
+            .modS => try instructionsArithmetic.modS(&context),
+            .modS16 => try instructionsArithmetic.modS16(&context),
+            .modS32 => try instructionsArithmetic.modS32(&context),
+            .@"and" => try instructionsBitwise.@"and"(&context),
+            .and16 => try instructionsBitwise.and16(&context),
+            .and32 => try instructionsBitwise.and32(&context),
+            .@"or" => try instructionsBitwise.@"or"(&context),
+            .or16 => try instructionsBitwise.or16(&context),
+            .or32 => try instructionsBitwise.or32(&context),
+            .xor => try instructionsBitwise.xor(&context),
+            .xor16 => try instructionsBitwise.xor16(&context),
+            .xor32 => try instructionsBitwise.xor32(&context),
+            .not => try instructionsBitwise.not(&context),
+            .not16 => try instructionsBitwise.not16(&context),
+            .not32 => try instructionsBitwise.not32(&context),
+            .neg => try instructionsArithmetic.neg(&context),
+            .neg16 => try instructionsArithmetic.neg16(&context),
+            .neg32 => try instructionsArithmetic.neg32(&context),
+            .shl => try instructionsShifts.shl(&context),
+            .shl16 => try instructionsShifts.shl16(&context),
+            .shl32 => try instructionsShifts.shl32(&context),
+            .shr => try instructionsShifts.shr(&context),
+            .shr16 => try instructionsShifts.shr16(&context),
+            .shr32 => try instructionsShifts.shr32(&context),
+            .sar => try instructionsShifts.sar(&context),
+            .sar16 => try instructionsShifts.sar16(&context),
+            .sar32 => try instructionsShifts.sar32(&context),
+            .rotL => try instructionsShifts.rotL(&context),
+            .rotL16 => try instructionsShifts.rotL16(&context),
+            .rotL32 => try instructionsShifts.rotL32(&context),
+            .rotR => try instructionsShifts.rotR(&context),
+            .rotR16 => try instructionsShifts.rotR16(&context),
+            .rotR32 => try instructionsShifts.rotR32(&context),
+            .fadd => try instructionsFloat.fadd(&context),
+            .fsub => try instructionsFloat.fsub(&context),
+            .fmul => try instructionsFloat.fmul(&context),
+            .fdiv => try instructionsFloat.fdiv(&context),
+            .fneg => try instructionsFloat.fneg(&context),
+            .fabs => try instructionsFloat.fabs(&context),
+            .fsqrt => try instructionsFloat.fsqrt(&context),
+            .feq => try instructionsFloat.feq(&context),
+            .fne => try instructionsFloat.fne(&context),
+            .flt => try instructionsFloat.flt(&context),
+            .fle => try instructionsFloat.fle(&context),
+            .fgt => try instructionsFloat.fgt(&context),
+            .fge => try instructionsFloat.fge(&context),
+            .ffloor => try instructionsFloat.ffloor(&context),
+            .fceil => try instructionsFloat.fceil(&context),
+            .ftrunc => try instructionsFloat.ftrunc(&context),
+            .fround => try instructionsFloat.fround(&context),
+            .extU => try instructionsConversion.extU(&context),
+            .extU16 => try instructionsConversion.extU16(&context),
+            .extU32 => try instructionsConversion.extU32(&context),
+            .extS => try instructionsConversion.extS(&context),
+            .extS16 => try instructionsConversion.extS16(&context),
+            .extS32 => try instructionsConversion.extS32(&context),
+            .utof => try instructionsFloat.utof(&context),
+            .itof => try instructionsFloat.itof(&context),
+            .ftou => try instructionsFloat.ftou(&context),
+            .ftoi => try instructionsFloat.ftoi(&context),
+            else => return error.InvalidInstruction,
         }
-    };
 
-    var cpu = CPU{
-        .read_handler = handlers.read,
-    };
-
-    // lit8
-    try cpu.tick();
-    try std.testing.expectEqual(@as(Address, 2), cpu.pc);
-    try std.testing.expectEqual(@as(usize, 1), cpu.data_stack.top);
-    try std.testing.expectEqualSlices(
-        u8,
-        &.{0xaa},
-        cpu.data_stack.contents[0..cpu.data_stack.top],
-    );
-
-    // lit16
-    try cpu.tick();
-    try std.testing.expectEqual(@as(Address, 5), cpu.pc);
-    try std.testing.expectEqual(@as(usize, 3), cpu.data_stack.top);
-    try std.testing.expectEqualSlices(
-        u8,
-        &.{ 0xaa, 0xbb, 0xcc },
-        cpu.data_stack.contents[0..cpu.data_stack.top],
-    );
-
-    // lit32
-    try cpu.tick();
-    try std.testing.expectEqual(@as(Address, 10), cpu.pc);
-    try std.testing.expectEqual(@as(usize, 7), cpu.data_stack.top);
-    try std.testing.expectEqualSlices(
-        u8,
-        &.{ 0xaa, 0xbb, 0xcc, 0x11, 0x22, 0x33, 0x44 },
-        cpu.data_stack.contents[0..cpu.data_stack.top],
-    );
-}
+        cpu.halted = context.halted;
+        cpu.trap_code = context.trap_code;
+    }
+};

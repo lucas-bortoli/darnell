@@ -83,6 +83,7 @@ pub fn build(b: *std.Build) void {
                 // can be extremely useful in case of collisions (which can happen
                 // importing modules from different packages).
                 .{ .name = "main", .module = mod },
+                .{ .name = "joy", .module = mod.import_table.get("joy").? },
             },
         }),
     });
